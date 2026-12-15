@@ -84,6 +84,7 @@
     project: store.get("aktifProje", "all"),
     expFilter: { cat: "", month: "" },
     expOpen: new Set(),
+    payOpen: new Set(),
     payFilter: { month: "" },
     costBasis: store.get("maliyetEsasi", "projected"),
   };
@@ -543,6 +544,22 @@
       </div>`;
   }
 
+  // Aynı taşerona yapılan ödemeleri tek başlık altında topla (birden fazla anlaşması olsa da)
+  const nameKey = (n) => String(n || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr");
+  function groupPayments(P) {
+    const g = new Map();
+    P.forEach((p) => {
+      const a = agrById(p.agreement_id);
+      const key = a ? nameKey(a.contractor) : "?silinmis";
+      if (!g.has(key)) g.set(key, {
+        key, name: a ? a.contractor.trim() : "Silinmiş anlaşma", items: [],
+        agrs: a ? byProject(S.agreements).filter((x) => nameKey(x.contractor) === key) : [],
+      });
+      g.get(key).items.push(p);
+    });
+    return [...g.values()]; // P tarihe göre sıralı: en son ödeme yapılan üstte
+  }
+
   function pageOdemeler() {
     let P = byProject(S.payments).slice().sort(byDateDesc);
     const months = [...new Set(P.map((p) => String(p.date || "").slice(0, 7)).filter(Boolean))].sort().reverse();
@@ -556,18 +573,40 @@
         <select data-filter="pay-month"><option value="">Tüm aylar</option>${months.map((m) => `<option value="${m}" ${m === S.payFilter.month ? "selected" : ""}>${monthName(m)}</option>`).join("")}</select>
       </div>
       <div class="card">
-        ${P.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>Tarih</th><th>Taşeron</th>${projTh()}<th>Şekil</th><th>Açıklama</th><th class="r">Tutar</th><th></th></tr></thead>
-          <tbody>${P.map((p) => {
-            const a = agrById(p.agreement_id);
-            return `<tr><td class="num">${fmtDate(p.date)}</td>
-            <td>${a ? `<a href="#/anlasma/${esc(a.id)}">${esc(a.contractor)}</a><div class="muted small">${esc(a.job_type || "")}</div>` : "—"}</td>
-            ${projCell(p.project_id)}<td>${esc(p.method || "")}</td><td>${esc(p.notes || "")} ${fileBtn(p)}</td>
-            <td class="r num">${money(p.amount)}</td>
-            <td><div class="row-actions"><button class="btn sm ghost" data-act="edit-payment" data-id="${esc(p.id)}">Düzenle</button><button class="btn sm ghost danger" data-act="del-payment" data-id="${esc(p.id)}">Sil</button></div></td></tr>`;
-          }).join("")}</tbody>
-          <tfoot><tr><td colspan="${showProjectCol() ? 5 : 4}">Toplam</td><td class="r num">${money(sum(P))}</td><td></td></tr></tfoot>
-        </table></div>` : emptyBox("Kayıtlı ödeme yok.")}
+        ${P.length ? `<div class="exp-groups">${groupPayments(P).map((g) => {
+          const open = S.payOpen.has(g.key);
+          const left = sum(g.agrs, (a) => agrTotal(a) - agrPaid(a));
+          const jobs = [...new Set(g.agrs.map((a) => a.job_type).filter(Boolean))].join(", ");
+          return `<div class="exp-group ${open ? "open" : ""}">
+            <button class="exp-head" data-act="toggle-pay-group" data-key="${esc(g.key)}" aria-expanded="${open}">
+              <span class="chev" aria-hidden="true">›</span>
+              <span class="eh-main"><b>${esc(g.name)}</b><span class="muted small">${jobs ? esc(jobs) + " · " : ""}${g.items.length} ödeme · son ${fmtDate(g.items[0].date)}</span></span>
+              <span class="eh-sum"><b class="num">${money(sum(g.items))}</b>${g.agrs.length ? `<span class="muted small num">Kalan borç ${money(left)}</span>` : ""}</span>
+            </button>
+            ${open ? `<div class="exp-items">
+              ${g.items.map((p) => {
+                const a = agrById(p.agreement_id);
+                return `<div class="exp-item">
+                <div class="ei-main">
+                  <div><b class="num">${fmtDate(p.date)}</b>${p.method ? ` · ${esc(p.method)}` : ""}${g.agrs.length > 1 && a?.job_type ? ` <span class="badge">${esc(a.job_type)}</span>` : ""}${showProjectCol() ? ` <span class="badge gray">${esc(projName(p.project_id))}</span>` : ""}</div>
+                  ${p.notes ? `<div class="muted small">${esc(p.notes)}</div>` : ""}
+                  ${p.file_path ? `<div>${fileBtn(p)}</div>` : ""}
+                </div>
+                <div class="ei-side">
+                  <b class="num">${money(p.amount)}</b>
+                  <div class="row-actions"><button class="btn sm ghost" data-act="edit-payment" data-id="${esc(p.id)}">Düzenle</button><button class="btn sm ghost danger" data-act="del-payment" data-id="${esc(p.id)}">Sil</button></div>
+                </div>
+              </div>`;
+              }).join("")}
+              ${g.agrs.map((a) => {
+                const tag = g.agrs.length > 1 ? ` (${esc([a.job_type, showProjectCol() ? projName(a.project_id) : ""].filter(Boolean).join(" · ") || fmtDate(a.date))})` : "";
+                return `<div class="exp-add no-print"><button class="btn sm" data-act="new-payment" data-agr="${esc(a.id)}">+ Ödeme ekle${tag}</button> <a class="btn sm ghost" href="#/anlasma/${esc(a.id)}">Anlaşmaya git${tag}</a></div>`;
+              }).join("")}
+            </div>` : ""}
+          </div>`;
+        }).join("")}
+          <div class="exp-total"><span>Toplam</span><b class="num">${money(sum(P))}</b></div>
+        </div>` : emptyBox("Kayıtlı ödeme yok.")}
       </div>`;
   }
 
@@ -970,6 +1009,10 @@
       toast("Ödeme silindi");
     },
     "new-expense": (d) => expenseForm(null, d.cat ? { category: d.cat } : {}),
+    "toggle-pay-group": (d) => {
+      if (!S.payOpen.delete(d.key)) S.payOpen.add(d.key);
+      render();
+    },
     "toggle-exp-group": (d) => {
       S.expOpen.has(d.key) ? S.expOpen.delete(d.key) : S.expOpen.add(d.key);
       render();
