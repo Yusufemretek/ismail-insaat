@@ -84,6 +84,7 @@
     project: store.get("aktifProje", "all"),
     expFilter: { cat: "", month: "" },
     expOpen: new Set(),
+    expGroup: store.get("giderGrup", "kime"),
     payOpen: new Set(),
     payFilter: { month: "" },
     costBasis: store.get("maliyetEsasi", "projected"),
@@ -630,6 +631,7 @@
         <div class="actions"><button class="btn" data-act="csv-expenses">Excel'e aktar</button><button class="btn primary" data-act="new-expense">+ Gider ekle</button></div>
       </div>
       <div class="filters">
+        <select data-filter="exp-group" aria-label="Gruplama"><option value="kime" ${S.expGroup === "kime" ? "selected" : ""}>Kişiye göre topla</option><option value="tur" ${S.expGroup === "tur" ? "selected" : ""}>Türe göre topla</option></select>
         <select data-filter="exp-cat"><option value="">Tüm gider türleri</option>${cats.map((c) => `<option ${c === S.expFilter.cat ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
         <select data-filter="exp-month"><option value="">Tüm aylar</option>${months.map((m) => `<option value="${m}" ${m === S.expFilter.month ? "selected" : ""}>${monthName(m)}</option>`).join("")}</select>
       </div>
@@ -643,17 +645,18 @@
       </div>
       <div class="card">
         ${E.length ? `<div class="exp-groups">${groupExpenses(E).map((g) => {
-          const open = S.expOpen.has(g.key) || !!S.expFilter.cat;
+          const open = S.expOpen.has(g.key) || (S.expGroup === "tur" && !!S.expFilter.cat);
+          const gcats = [...new Set(g.items.map((e) => String(e.category || "Diğer").trim()))];
           return `<div class="exp-group ${open ? "open" : ""}">
             <button class="exp-head" data-act="toggle-exp-group" data-key="${esc(g.key)}" aria-expanded="${open}">
               <span class="chev" aria-hidden="true">›</span>
-              <span class="eh-main"><b>${esc(g.name)}</b><span class="muted small">${g.items.length} kayıt · son ${fmtDate(g.items[0].date)}</span></span>
+              <span class="eh-main"><b>${esc(g.name)}</b><span class="muted small">${g.person ? esc(gcats.join(", ")) + " · " : ""}${g.items.length} kayıt · son ${fmtDate(g.items[0].date)}</span></span>
               <b class="num">${money(sum(g.items))}</b>
             </button>
             ${open ? `<div class="exp-items">
               ${g.items.map((e) => `<div class="exp-item">
                 <div class="ei-main">
-                  <div><span class="num">${fmtDate(e.date)}</span>${showProjectCol() ? ` <span class="badge gray">${esc(projName(e.project_id))}</span>` : ""}${e.paid_to ? ` · <b>${esc(e.paid_to)}</b>` : ""}</div>
+                  <div><b class="num">${fmtDate(e.date)}</b>${g.person && gcats.length > 1 ? ` <span class="badge">${esc(e.category || "Diğer")}</span>` : ""}${showProjectCol() ? ` <span class="badge gray">${esc(projName(e.project_id))}</span>` : ""}${e.paid_to && !g.person ? ` · <b>${esc(e.paid_to)}</b>` : ""}</div>
                   ${e.description ? `<div class="muted small">${esc(e.description)}</div>` : ""}
                   <div class="muted small">Girildi: ${fmtDateTime(e.created_at)} ${fileBtn(e)}</div>
                 </div>
@@ -662,7 +665,7 @@
                   <div class="row-actions"><button class="btn sm ghost" data-act="edit-expense" data-id="${esc(e.id)}">Düzenle</button><button class="btn sm ghost danger" data-act="del-expense" data-id="${esc(e.id)}">Sil</button></div>
                 </div>
               </div>`).join("")}
-              <div class="exp-add no-print"><button class="btn sm" data-act="new-expense" data-cat="${esc(g.name)}">+ ${esc(g.name)} gideri ekle</button></div>
+              <div class="exp-add no-print"><button class="btn sm" data-act="new-expense" data-cat="${esc(g.items[0].category || "Diğer")}" data-kime="${g.person ? esc(g.name) : ""}">+ ${esc(g.name)} ${g.person ? "için gider" : "gideri"} ekle</button></div>
             </div>` : ""}
           </div>`;
         }).join("")}
@@ -671,12 +674,18 @@
       </div>`;
   }
 
-  // Aynı türdeki giderleri tek başlık altında topla ("Muhasebe" = "muhasebe ")
-  const catKey = (c) => String(c || "Diğer").trim().toLocaleLowerCase("tr");
+  // Giderleri kişiye ("ALTINTAŞ" = "Altıntaş ") veya türe göre tek başlık altında topla.
+  // Kişiye göre toplarken "Kime" boş olan kayıtlar kendi gider türünde toplanır.
   function groupExpenses(E) {
-    const g = {};
-    E.forEach((e) => (g[catKey(e.category)] ||= { key: catKey(e.category), name: String(e.category || "Diğer").trim(), items: [] }).items.push(e));
-    return Object.values(g).sort((a, b) => sum(b.items) - sum(a.items));
+    const g = new Map();
+    E.forEach((e) => {
+      const person = S.expGroup === "kime" && !!nameKey(e.paid_to);
+      const name = String(person ? e.paid_to : e.category || "Diğer").trim();
+      const key = (person ? "kime:" : "tur:") + nameKey(name);
+      if (!g.has(key)) g.set(key, { key, name, person, items: [] });
+      g.get(key).items.push(e);
+    });
+    return [...g.values()].sort((a, b) => sum(b.items) - sum(a.items));
   }
   const fmtDateTime = (ts) => (ts ? new Date(ts).toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
 
@@ -1008,7 +1017,7 @@
       render();
       toast("Ödeme silindi");
     },
-    "new-expense": (d) => expenseForm(null, d.cat ? { category: d.cat } : {}),
+    "new-expense": (d) => expenseForm(null, { ...(d.cat && { category: d.cat }), ...(d.kime && { paid_to: d.kime }) }),
     "toggle-pay-group": (d) => {
       if (!S.payOpen.delete(d.key)) S.payOpen.add(d.key);
       render();
@@ -1087,6 +1096,7 @@
   document.addEventListener("change", (ev) => {
     const f = ev.target.dataset?.filter;
     if (!f) return;
+    if (f === "exp-group") { S.expGroup = ev.target.value; store.set("giderGrup", S.expGroup); }
     if (f === "exp-cat") S.expFilter.cat = ev.target.value;
     if (f === "exp-month") S.expFilter.month = ev.target.value;
     if (f === "pay-month") S.payFilter.month = ev.target.value;
